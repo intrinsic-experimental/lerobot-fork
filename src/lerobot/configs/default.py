@@ -55,6 +55,10 @@ class DatasetConfig:
     streaming: bool = False
     # Fraction of episodes held out per task for offline evaluation (0.0 = disabled).
     eval_split: float = 0.0
+    # Optional JSON file mapping tensor_shards source keys -> LeRobot feature keys.
+    key_mapping_path: str | None = None
+    # Optional split name inside a tensor_shards manifest (e.g. "train", "val").
+    split: str | None = None
 
     def __post_init__(self) -> None:
         if self.repo_type not in ("dataset", "bucket"):

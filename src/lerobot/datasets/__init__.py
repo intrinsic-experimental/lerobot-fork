@@ -47,6 +47,11 @@ from .pyav_utils import check_video_encoder_parameters_pyav, detect_available_en
 from .sampler import EpisodeAwareSampler, compute_sampler_state
 from .storage import register_dataset_reader
 from .streaming_dataset import StreamingLeRobotDataset
+from .tensor_shards_dataset import (
+    TensorShardsDatasetMetadata,
+    TensorShardsLeRobotDataset,
+    is_tensor_shards_root,
+)
 from .utils import DEFAULT_EPISODES_PATH, create_lerobot_dataset_card, resolve_episode_indices
 from .video_utils import VideoEncodingManager
 
@@ -67,7 +72,10 @@ __all__ = [
     "PERSISTENT_STYLES",
     "STYLE_REGISTRY",
     "StreamingLeRobotDataset",
+    "TensorShardsDatasetMetadata",
+    "TensorShardsLeRobotDataset",
     "VideoEncodingManager",
+    "is_tensor_shards_root",
     "register_dataset_reader",
     "check_video_encoder_parameters_pyav",
     "detect_available_encoders_pyav",

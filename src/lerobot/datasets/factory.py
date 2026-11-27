@@ -13,8 +13,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import json
 import logging
 import math
+from pathlib import Path
 from pprint import pformat
 
 import torch
@@ -30,7 +32,23 @@ from .lerobot_dataset import LeRobotDataset
 from .multi_dataset import MultiLeRobotDataset
 from .storage import DEFAULT_STORAGE_FORMAT, load_dataset_metadata
 from .streaming_dataset import StreamingLeRobotDataset
+from .tensor_shards_dataset import (
+    TensorShardsDatasetMetadata,
+    TensorShardsLeRobotDataset,
+    is_tensor_shards_root,
+)
 from .utils import resolve_episode_indices
+
+
+def _load_tensor_shards_key_mapping(cfg: TrainPipelineConfig) -> dict[str, str] | None:
+    path = getattr(cfg.dataset, "key_mapping_path", None)
+    if not path:
+        return None
+    with Path(path).open("r", encoding="utf-8") as handle:
+        raw = json.load(handle)
+    if not isinstance(raw, dict):
+        raise ValueError(f"key_mapping_path {path!r} must contain a JSON object.")
+    return {str(k): str(v) for k, v in raw.items()}
 
 
 def resolve_delta_timestamps(
@@ -119,57 +137,84 @@ def make_dataset(cfg: TrainPipelineConfig) -> LeRobotDataset | MultiLeRobotDatas
     )
 
     if isinstance(cfg.dataset.repo_id, str):
-        # Storage-aware loader: same as LeRobotDatasetMetadata(...), plus support
-        # for datasets whose root is an object-store URI (e.g. ``hf://``).
-        ds_meta = load_dataset_metadata(
-            cfg.dataset.repo_id,
-            root=cfg.dataset.root,
-            revision=cfg.dataset.revision,
-            repo_type=cfg.dataset.repo_type,
-        )
-        delta_timestamps = resolve_delta_timestamps(cfg.trainable_config, ds_meta, cfg.rename_map)
-        episodes = resolve_episode_indices(
-            cfg.dataset.episodes, ds_meta.total_episodes, cfg.dataset.exclude_episodes
-        )
-        if cfg.dataset.streaming and ds_meta.storage_format != DEFAULT_STORAGE_FORMAT:
-            raise ValueError(
-                f"dataset.streaming=True is not supported for storage_format="
-                f"{ds_meta.storage_format!r}: StreamingLeRobotDataset only reads the default "
-                f"{DEFAULT_STORAGE_FORMAT!r} layout. Note that some formats (e.g. 'lance') "
-                "support remote map-style access without streaming mode."
-            )
-        if not cfg.dataset.streaming:
-            if cfg.dataset.repo_type == "bucket" and ds_meta.storage_format == DEFAULT_STORAGE_FORMAT:
-                raise ValueError(
-                    f"repo_type='bucket' is streaming-only for the default {DEFAULT_STORAGE_FORMAT!r} "
-                    "storage format: set dataset.streaming=true to train from an HF Storage Bucket."
-                )
-            dataset = LeRobotDataset(
+        if is_tensor_shards_root(cfg.dataset.root):
+            key_mapping = _load_tensor_shards_key_mapping(cfg)
+            ds_meta = TensorShardsDatasetMetadata(
                 cfg.dataset.repo_id,
-                root=cfg.dataset.root,
+                cfg.dataset.root,
+                key_mapping=key_mapping,
+            )
+            delta_timestamps = resolve_delta_timestamps(cfg.trainable_config, ds_meta, cfg.rename_map)
+            split_episodes = (
+                ds_meta.resolve_split_episodes(cfg.dataset.split)
+                if cfg.dataset.split is not None and cfg.dataset.episodes is None
+                else cfg.dataset.episodes
+            )
+            episodes = resolve_episode_indices(
+                split_episodes, ds_meta.total_episodes, cfg.dataset.exclude_episodes
+            )
+            dataset = TensorShardsLeRobotDataset(
+                cfg.dataset.repo_id,
+                cfg.dataset.root,
                 episodes=episodes,
+                key_mapping=key_mapping,
                 delta_timestamps=delta_timestamps,
                 image_transforms=image_transforms,
-                revision=cfg.dataset.revision,
-                video_backend=cfg.dataset.video_backend,
-                return_uint8=True,
-                depth_output_unit=cfg.dataset.depth_output_unit,
                 tolerance_s=cfg.tolerance_s,
-                repo_type=cfg.dataset.repo_type,
+                return_uint8=True,
             )
         else:
-            dataset = StreamingLeRobotDataset(
+            # Storage-aware loader: same as LeRobotDatasetMetadata(...), plus support
+            # for datasets whose root is an object-store URI (e.g. ``hf://``).
+            ds_meta = load_dataset_metadata(
                 cfg.dataset.repo_id,
                 root=cfg.dataset.root,
-                episodes=episodes,
-                delta_timestamps=delta_timestamps,
-                image_transforms=image_transforms,
                 revision=cfg.dataset.revision,
-                max_num_shards=cfg.num_workers,
-                tolerance_s=cfg.tolerance_s,
-                return_uint8=True,
                 repo_type=cfg.dataset.repo_type,
             )
+            delta_timestamps = resolve_delta_timestamps(cfg.trainable_config, ds_meta, cfg.rename_map)
+            episodes = resolve_episode_indices(
+                cfg.dataset.episodes, ds_meta.total_episodes, cfg.dataset.exclude_episodes
+            )
+            if cfg.dataset.streaming and ds_meta.storage_format != DEFAULT_STORAGE_FORMAT:
+                raise ValueError(
+                    f"dataset.streaming=True is not supported for storage_format="
+                    f"{ds_meta.storage_format!r}: StreamingLeRobotDataset only reads the default "
+                    f"{DEFAULT_STORAGE_FORMAT!r} layout. Note that some formats (e.g. 'lance') "
+                    "support remote map-style access without streaming mode."
+                )
+            if not cfg.dataset.streaming:
+                if cfg.dataset.repo_type == "bucket" and ds_meta.storage_format == DEFAULT_STORAGE_FORMAT:
+                    raise ValueError(
+                        f"repo_type='bucket' is streaming-only for the default {DEFAULT_STORAGE_FORMAT!r} "
+                        "storage format: set dataset.streaming=true to train from an HF Storage Bucket."
+                    )
+                dataset = LeRobotDataset(
+                    cfg.dataset.repo_id,
+                    root=cfg.dataset.root,
+                    episodes=episodes,
+                    delta_timestamps=delta_timestamps,
+                    image_transforms=image_transforms,
+                    revision=cfg.dataset.revision,
+                    video_backend=cfg.dataset.video_backend,
+                    return_uint8=True,
+                    depth_output_unit=cfg.dataset.depth_output_unit,
+                    tolerance_s=cfg.tolerance_s,
+                    repo_type=cfg.dataset.repo_type,
+                )
+            else:
+                dataset = StreamingLeRobotDataset(
+                    cfg.dataset.repo_id,
+                    root=cfg.dataset.root,
+                    episodes=episodes,
+                    delta_timestamps=delta_timestamps,
+                    image_transforms=image_transforms,
+                    revision=cfg.dataset.revision,
+                    max_num_shards=cfg.num_workers,
+                    tolerance_s=cfg.tolerance_s,
+                    return_uint8=True,
+                    repo_type=cfg.dataset.repo_type,
+                )
     else:
         raise NotImplementedError("The MultiLeRobotDataset isn't supported for now.")
         dataset = MultiLeRobotDataset(
@@ -240,33 +285,56 @@ def make_train_eval_datasets(
         ImageTransforms(cfg.dataset.image_transforms) if cfg.dataset.image_transforms.enable else None
     )
 
-    train_dataset = LeRobotDataset(
-        cfg.dataset.repo_id,
-        root=cfg.dataset.root,
-        episodes=train_episodes,
-        delta_timestamps=delta_timestamps,
-        image_transforms=train_image_transforms,
-        depth_output_unit=cfg.dataset.depth_output_unit,
-        revision=cfg.dataset.revision,
-        video_backend=cfg.dataset.video_backend,
-        return_uint8=True,
-        tolerance_s=cfg.tolerance_s,
-        repo_type=cfg.dataset.repo_type,
-    )
+    if isinstance(full_dataset, TensorShardsLeRobotDataset):
+        key_mapping = _load_tensor_shards_key_mapping(cfg)
+        train_dataset = TensorShardsLeRobotDataset(
+            cfg.dataset.repo_id,
+            cfg.dataset.root,
+            episodes=train_episodes,
+            key_mapping=key_mapping,
+            delta_timestamps=delta_timestamps,
+            image_transforms=train_image_transforms,
+            tolerance_s=cfg.tolerance_s,
+            return_uint8=True,
+        )
+        eval_dataset = TensorShardsLeRobotDataset(
+            cfg.dataset.repo_id,
+            cfg.dataset.root,
+            episodes=eval_episodes,
+            key_mapping=key_mapping,
+            delta_timestamps=delta_timestamps,
+            image_transforms=None,
+            tolerance_s=cfg.tolerance_s,
+            return_uint8=True,
+        )
+    else:
+        train_dataset = LeRobotDataset(
+            cfg.dataset.repo_id,
+            root=cfg.dataset.root,
+            episodes=train_episodes,
+            delta_timestamps=delta_timestamps,
+            image_transforms=train_image_transforms,
+            depth_output_unit=cfg.dataset.depth_output_unit,
+            revision=cfg.dataset.revision,
+            video_backend=cfg.dataset.video_backend,
+            return_uint8=True,
+            tolerance_s=cfg.tolerance_s,
+            repo_type=cfg.dataset.repo_type,
+        )
 
-    eval_dataset = LeRobotDataset(
-        cfg.dataset.repo_id,
-        root=cfg.dataset.root,
-        episodes=eval_episodes,
-        delta_timestamps=delta_timestamps,
-        image_transforms=None,
-        depth_output_unit=cfg.dataset.depth_output_unit,
-        revision=cfg.dataset.revision,
-        video_backend=cfg.dataset.video_backend,
-        return_uint8=True,
-        tolerance_s=cfg.tolerance_s,
-        repo_type=cfg.dataset.repo_type,
-    )
+        eval_dataset = LeRobotDataset(
+            cfg.dataset.repo_id,
+            root=cfg.dataset.root,
+            episodes=eval_episodes,
+            delta_timestamps=delta_timestamps,
+            image_transforms=None,
+            depth_output_unit=cfg.dataset.depth_output_unit,
+            revision=cfg.dataset.revision,
+            video_backend=cfg.dataset.video_backend,
+            return_uint8=True,
+            tolerance_s=cfg.tolerance_s,
+            repo_type=cfg.dataset.repo_type,
+        )
 
     if cfg.dataset.use_imagenet_stats:
         for ds in (train_dataset, eval_dataset):

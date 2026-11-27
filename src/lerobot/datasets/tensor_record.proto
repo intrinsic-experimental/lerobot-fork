@@ -1,0 +1,54 @@
+// Uses `package lerobot.datasets` so importing both generated modules in the
+// same Python process never collides in `descriptor_pool.Default()`.
+//
+// To regenerate tensor_record_pb2.py, run from the repository root:
+//
+//   python -m grpc_tools.protoc -I src --python_out=src src/lerobot/datasets/tensor_record.proto
+
+syntax = "proto3";
+
+package lerobot.datasets;
+
+// A single multimodal sample or episode timestep stored as one ArrayRecord
+// entry. Flat string keys map 1-to-1 with manifest.json schema entries.
+message TensorRecord {
+  // Raw dense numerical tensor with per-record shape for native ragged support.
+  message Tensor {
+    // Canonical NumPy dtype name (e.g., "float32", "uint16", "int64", "bool").
+    string dtype = 1;
+
+    // Exact per-record dimensions (empty for 0-D scalar).
+    repeated int64 shape = 2;
+
+    // Raw C-contiguous, little-endian bytes of length prod(shape) * itemsize.
+    bytes data = 3;
+  }
+
+  // Compressed image bytes preserved without decode/re-encode loss.
+  message EncodedImage {
+    // Canonical lowercase codec name ("jpeg", "png", or "webp").
+    string codec = 1;
+
+    // Canonical decoded element dtype ("uint8" or "uint16").
+    string dtype = 2;
+
+    // Decoded spatial shape [H, W] or [H, W, C].
+    repeated int64 shape = 3;
+
+    // Raw compressed image bytes.
+    bytes data = 4;
+  }
+
+  // Typed leaf value for a single feature key.
+  message Field {
+    oneof value {
+      Tensor tensor = 1;
+      EncodedImage image = 2;
+      string text = 3;
+    }
+  }
+
+  // Flat map from dotted feature keys (e.g., "obs.cam_wrist", "obs.qpos")
+  // to typed leaf values.
+  map<string, Field> fields = 1;
+}
