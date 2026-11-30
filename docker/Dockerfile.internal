@@ -22,8 +22,10 @@ ARG CUDA_VERSION=12.8.1
 ARG OS_VERSION=24.04
 FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu${OS_VERSION}
 
-# Define Python version argument
+# Define Python version and non-root user ID arguments (default 65532 matches Argo/K8s nonroot)
 ARG PYTHON_VERSION=3.12
+ARG USER_UID=65532
+ARG USER_GID=65532
 
 # Configure environment variables
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -44,13 +46,41 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python${PYTHON_VERSION}-dev \
     && curl -LsSf https://astral.sh/uv/install.sh | sh \
     && mv /root/.local/bin/uv /usr/local/bin/uv \
-    && useradd --create-home --shell /bin/bash user_lerobot \
+    && groupadd --gid ${USER_GID} user_lerobot \
+    && useradd --no-log-init --uid ${USER_UID} --gid ${USER_GID} --create-home --shell /bin/bash user_lerobot \
     && usermod -aG sudo user_lerobot \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Create application directory and set permissions
 WORKDIR /lerobot
 RUN chown -R user_lerobot:user_lerobot /lerobot
+
+# Optional build-time default PyPI index (e.g. Corp Airlock Uplink proxy with --network=host).
+# Kept as ARG (not ENV) so internal proxy URLs are not persisted into the final image.
+ARG UV_DEFAULT_INDEX
+
+# Create the virtual environment and install dependencies as root (UID 0) so host Uplink
+# ACL checks succeed when building through Corp Airlock (--network=host), then chown to
+# user_lerobot in the same layer to avoid overlayfs copy-up bloat.
+# We use a virtual environment inside the container—even though the container itself
+# provides isolation—to ensure compatibility with the cluster and to prevent
+# issues with MuJoCo and OpenGL drivers.
+RUN uv venv --python python${PYTHON_VERSION} \
+    && chown -R user_lerobot:user_lerobot /lerobot/.venv
+
+# Install third-party dependencies separately for layer caching
+COPY --chown=user_lerobot:user_lerobot setup.py pyproject.toml uv.lock README.md MANIFEST.in ./
+RUN uv sync --locked --extra all --no-install-project --no-cache \
+    && chmod +x /lerobot/.venv/lib/python${PYTHON_VERSION}/site-packages/triton/backends/nvidia/bin/ptxas \
+    && chown -R user_lerobot:user_lerobot /lerobot/.venv
+
+# Copy the application source code and install the local project
+# Make sure to have the git-LFS files for testing
+COPY --chown=user_lerobot:user_lerobot . .
+RUN uv sync --locked --extra all --no-cache \
+    && find /lerobot -user root -exec chown -h user_lerobot:user_lerobot {} + \
+    && chmod -R a+rX /lerobot/src /lerobot/scripts /lerobot/setup.py /lerobot/pyproject.toml /lerobot/uv.lock /lerobot/README.md /lerobot/MANIFEST.in \
+    && chmod -R a+rwX /home/user_lerobot
 
 # Switch to the non-root user
 USER user_lerobot
@@ -61,23 +91,6 @@ ENV HOME=/home/user_lerobot \
     HF_LEROBOT_HOME=/home/user_lerobot/.cache/huggingface/lerobot \
     TORCH_HOME=/home/user_lerobot/.cache/torch \
     TRITON_CACHE_DIR=/home/user_lerobot/.cache/triton
-
-# Create the virtual environment
-# We use a virtual environment inside the container—even though the container itself \
-# provides isolation—to ensure compatibility with the cluster and to prevent \
-# issues with MuJoCo and OpenGL drivers.
-RUN uv venv --python python${PYTHON_VERSION}
-
-# Install third-party dependencies separately for layer caching
-COPY --chown=user_lerobot:user_lerobot setup.py pyproject.toml uv.lock README.md MANIFEST.in ./
-RUN uv sync --locked --extra all --no-install-project --no-cache
-
-RUN chmod +x /lerobot/.venv/lib/python${PYTHON_VERSION}/site-packages/triton/backends/nvidia/bin/ptxas
-
-# Copy the application source code and install the local project
-# Make sure to have the git-LFS files for testing
-COPY --chown=user_lerobot:user_lerobot . .
-RUN uv sync --locked --extra all --no-cache
 
 # Set the default command
 CMD ["/bin/bash"]
