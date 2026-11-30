@@ -49,3 +49,7 @@ class TensorBoardLogger:
             self.writer.add_video(f"{mode}/video", vframes, step, fps=self.env_fps or 4)
         except Exception as e:
             logging.warning(f"Failed to log video to TensorBoard: {e}")
+
+    def close(self):
+        """Flushes and closes the underlying TensorBoard SummaryWriter."""
+        self.writer.close()
