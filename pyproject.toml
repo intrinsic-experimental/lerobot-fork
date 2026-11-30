@@ -84,7 +84,7 @@ dependencies = [
     "cmake>=3.29.0.1,<4.2.0",
     "setuptools>=71.0.0,<82.0.0",  # torch 2.11 requires setuptools<82; a higher cap makes the resolver downgrade torch
     "tensorboard>=2.20.0",
-    "mlflow>=3.13.0",
+    "mlflow==3.17.2",
     "psycopg2-binary>=2.9.10",
     "array-record>=0.8.0; ((sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'arm64')) or (sys_platform == 'darwin' and platform_machine == 'arm64')) and python_version < '3.15'",
 ]

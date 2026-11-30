@@ -59,6 +59,10 @@ class DatasetConfig:
     key_mapping_path: str | None = None
     # Optional split name inside a tensor_shards manifest (e.g. "train", "val").
     split: str | None = None
+    # Optional eval split name inside a tensor_shards manifest (e.g. "val").
+    # Mutually exclusive with `eval_split > 0.0`; uses the manifest's pre-defined
+    # episode-level validation split directly instead of slicing off the tail of `train`.
+    eval_split_name: str | None = None
 
     def __post_init__(self) -> None:
         if self.repo_type not in ("dataset", "bucket"):
@@ -67,6 +71,17 @@ class DatasetConfig:
             raise ValueError(
                 "eval_split requires map-style datasets and is not supported with dataset.streaming=true."
             )
+        if self.eval_split_name is not None:
+            if self.eval_split != 0.0:
+                raise ValueError(
+                    "Cannot set both dataset.eval_split_name and dataset.eval_split > 0.0. "
+                    "Use eval_split_name for pre-defined manifest splits (e.g. 'val') or "
+                    "eval_split for automatic episode tail splitting."
+                )
+            if self.streaming:
+                raise ValueError(
+                    "eval_split_name requires map-style datasets and is not supported with dataset.streaming=true."
+                )
         if self.depth_output_unit not in (DEPTH_METER_UNIT, DEPTH_MILLIMETER_UNIT):
             raise ValueError(
                 f"depth_output_unit must be '{DEPTH_METER_UNIT}' or '{DEPTH_MILLIMETER_UNIT}', got {self.depth_output_unit!r}"

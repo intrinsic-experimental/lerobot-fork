@@ -243,12 +243,79 @@ def make_dataset(cfg: TrainPipelineConfig) -> LeRobotDataset | MultiLeRobotDatas
 def make_train_eval_datasets(
     cfg: TrainPipelineConfig,
 ) -> tuple[LeRobotDataset | MultiLeRobotDataset, LeRobotDataset | None]:
-    """Create train and optional eval datasets by splitting episodes based on eval_split.
+    """Create train and optional eval datasets by episode-level splits.
 
-    The last ceil(n_episodes * eval_split) episodes per task are held out for evaluation.
-    If eval_split == 0.0, returns (full_dataset, None).
+    Resolution order:
+    1. If ``cfg.dataset.eval_split_name`` is set (e.g. ``"val"`` for a ``tensor_shards``
+       manifest), loads the pre-defined episode-level split from ``manifest.json`` and
+       verifies zero episode overlap with the training split.
+    2. Otherwise, if ``cfg.dataset.eval_split > 0.0``, holds out the last
+       ``ceil(n_episodes * eval_split)`` episodes per task.
+    3. Otherwise returns ``(full_dataset, None)``.
     """
     full_dataset = make_dataset(cfg)
+
+    if cfg.dataset.eval_split_name is not None:
+        if not isinstance(full_dataset, TensorShardsLeRobotDataset):
+            raise ValueError(
+                "dataset.eval_split_name is only supported for tensor_shards datasets "
+                f"(got {type(full_dataset).__name__})."
+            )
+        manifest_structure = str(full_dataset.meta.manifest.get("structure", "episodic")).lower()
+        if manifest_structure != "episodic":
+            raise ValueError(
+                f"dataset.eval_split_name requires an episodic tensor_shards manifest so train/val "
+                f"splits stay on whole episode boundaries (got structure={manifest_structure!r})."
+            )
+        raw_eval_episodes = full_dataset.meta.resolve_split_episodes(cfg.dataset.eval_split_name)
+        eval_episodes = resolve_episode_indices(
+            raw_eval_episodes,
+            full_dataset.meta.total_episodes,
+            cfg.dataset.exclude_episodes,
+        )
+        if not eval_episodes:
+            raise ValueError(
+                f"eval_split_name={cfg.dataset.eval_split_name!r} resolved to 0 episodes "
+                "after applying exclude_episodes."
+            )
+        train_episodes = (
+            full_dataset.episodes
+            if full_dataset.episodes is not None
+            else list(range(full_dataset.meta.total_episodes))
+        )
+        overlap = sorted(set(train_episodes) & set(eval_episodes))
+        if overlap:
+            raise ValueError(
+                f"Training episodes overlap with eval_split_name={cfg.dataset.eval_split_name!r} "
+                f"({len(overlap)} shared episodes, e.g. {overlap[:5]}). "
+                "Set dataset.split (e.g. --dataset.split=train) so train and eval splits are disjoint."
+            )
+        delta_timestamps = resolve_delta_timestamps(cfg.trainable_config, full_dataset.meta, cfg.rename_map)
+        key_mapping = _load_tensor_shards_key_mapping(cfg)
+        eval_dataset = TensorShardsLeRobotDataset(
+            cfg.dataset.repo_id,
+            cfg.dataset.root,
+            episodes=eval_episodes,
+            key_mapping=key_mapping,
+            delta_timestamps=delta_timestamps,
+            image_transforms=None,
+            tolerance_s=cfg.tolerance_s,
+            return_uint8=True,
+        )
+        if cfg.dataset.use_imagenet_stats:
+            for key in eval_dataset.meta.camera_keys:
+                if key in eval_dataset.meta.depth_keys:
+                    continue
+                eval_dataset.meta.stats.setdefault(key, {})
+                for stats_type, stats in IMAGENET_STATS.items():
+                    eval_dataset.meta.stats[key][stats_type] = torch.tensor(stats, dtype=torch.float32)
+        logging.info(
+            f"Loaded manifest episode splits: train={full_dataset.num_episodes} episodes "
+            f"({full_dataset.num_frames} frames, split={cfg.dataset.split!r}), "
+            f"eval={eval_dataset.num_episodes} episodes ({eval_dataset.num_frames} frames, "
+            f"eval_split_name={cfg.dataset.eval_split_name!r})"
+        )
+        return full_dataset, eval_dataset
 
     if cfg.dataset.eval_split == 0.0:
         return full_dataset, None

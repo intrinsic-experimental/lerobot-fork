@@ -434,3 +434,104 @@ def test_smoke_train_act_and_diffusion_10_steps_on_tensor_shards(
     assert all(np.isfinite(v) for v in losses)
     train_ds.close()
     eval_ds.close()
+
+
+def test_make_train_eval_datasets_uses_manifest_eval_split_name(tmp_path: Path) -> None:
+    ds_root, km_path = _write_synthetic_tensor_shards(
+        tmp_path / "ts_manifest_splits",
+        num_episodes=3,
+        steps_per_episode=8,
+        image_hw=(64, 64),
+        state_dim=6,
+        action_dim=6,
+    )
+    policy_cfg = ACTConfig(
+        chunk_size=4,
+        n_action_steps=4,
+        vision_backbone="resnet18",
+        pretrained_backbone_weights=None,
+        dim_model=32,
+        dim_feedforward=64,
+        n_heads=4,
+        n_encoder_layers=1,
+        n_decoder_layers=1,
+        use_vae=True,
+        latent_dim=8,
+        push_to_hub=False,
+        device="cpu",
+    )
+
+    # Mutual exclusivity between eval_split and eval_split_name.
+    with pytest.raises(ValueError, match="Cannot set both dataset.eval_split_name and dataset.eval_split"):
+        DatasetConfig(
+            repo_id="intrinsic/test",
+            root=str(ds_root),
+            eval_split=0.2,
+            eval_split_name="val",
+        )
+
+    # Disjoint episode-level splits loaded directly from manifest.json.
+    train_cfg = TrainPipelineConfig(
+        dataset=DatasetConfig(
+            repo_id="intrinsic/test_manifest_eval",
+            root=str(ds_root),
+            key_mapping_path=str(km_path),
+            split="train",
+            eval_split_name="val",
+            use_imagenet_stats=True,
+        ),
+        policy=policy_cfg,
+        output_dir=tmp_path / "out_manifest_eval",
+        batch_size=4,
+        steps=10,
+        eval_steps=5,
+        num_workers=0,
+        seed=42,
+    )
+    train_cfg.validate()
+    train_ds, eval_ds = make_train_eval_datasets(train_cfg)
+    assert isinstance(train_ds, TensorShardsLeRobotDataset)
+    assert isinstance(eval_ds, TensorShardsLeRobotDataset)
+    assert train_ds.episodes == [0, 1]
+    assert eval_ds.episodes == [2]
+    assert set(train_ds.episodes).isdisjoint(set(eval_ds.episodes))
+
+    # Open-loop eval pass uses prior (z=0) with no KL term.
+    policy = make_policy(cfg=train_cfg.policy, ds_meta=train_ds.meta)
+    preprocessor, _ = make_pre_post_processors(
+        policy_cfg=train_cfg.policy,
+        dataset_stats=train_ds.meta.stats,
+    )
+    eval_loader = DataLoader(eval_ds, batch_size=4, shuffle=False, num_workers=0)
+    policy.eval()
+    with torch.no_grad():
+        raw_batch = next(iter(eval_loader))
+        eval_batch = _preprocess_dataset_batch(
+            raw_batch, train_ds.meta.camera_keys, rename_map={}, preprocessor=preprocessor
+        )
+        eval_loss, loss_dict = policy(eval_batch)
+    assert torch.isfinite(eval_loss)
+    assert "l1_loss" in loss_dict
+    assert "kld_loss" not in loss_dict
+
+    train_ds.close()
+    eval_ds.close()
+
+    # Forgetting dataset.split causes train to include val episodes -> rejected.
+    overlap_cfg = TrainPipelineConfig(
+        dataset=DatasetConfig(
+            repo_id="intrinsic/test_overlap",
+            root=str(ds_root),
+            key_mapping_path=str(km_path),
+            split=None,
+            eval_split_name="val",
+        ),
+        policy=policy_cfg,
+        output_dir=tmp_path / "out_overlap",
+        batch_size=4,
+        steps=10,
+        eval_steps=5,
+        num_workers=0,
+    )
+    with pytest.raises(ValueError, match="Training episodes overlap with eval_split_name"):
+        make_train_eval_datasets(overlap_cfg)
